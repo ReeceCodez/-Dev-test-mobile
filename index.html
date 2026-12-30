@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>КОЛОКОЛА // Phone Test</title>
+  <style>
+    :root { --bg:#040404; --panel:rgba(8,8,8,0.78); --red:#ff3b3b; }
+    * { box-sizing:border-box; user-select:none; -webkit-user-select:none; }
+    html,body { margin:0; width:100%; height:100%; overflow:hidden; background:var(--bg); font-family:ui-monospace,Menlo,monospace; color:#f3e6e6; }
+    canvas { display:block; width:100%; height:100%; }
+    .hud { position:fixed; top:10px; left:10px; right:10px; background:var(--panel); border:1px solid rgba(255,59,59,.35); padding:10px 12px; display:flex; justify-content:space-between; align-items:center; gap:10px; z-index:5; }
+    .title { font-weight:800; font-size:13px; color:#ff6b6b; }
+    .sub { font-size:11px; opacity:.75; }
+    .stats { display:flex; gap:12px; font-size:12px; flex-wrap:wrap; }
+    .stats span { color:var(--red); font-weight:700; }
+    button { background:#1c0707; color:#fca5a5; border:1px solid rgba(255,59,59,.5); padding:8px 12px; font:inherit; font-size:12px; border-radius:4px; }
+    .slap { position:fixed; bottom:24px; width:96px; height:96px; border-radius:50%; background:rgba(120,12,12,.35); border:2px solid rgba(255,59,59,.7); color:#ffd2d2; font:inherit; font-size:11px; z-index:5; }
+    #lSlap { left:20px; }
+    #rSlap { right:20px; }
+    #err { position:fixed; left:10px; bottom:132px; max-width:92vw; background:rgba(40,0,0,.9); color:#ffb4b4; border:1px solid #f44; padding:6px 8px; font-size:11px; display:none; z-index:10; white-space:pre-wrap; }
+    #deathScreen { position:fixed; inset:0; background:#000; color:#ff4d4d; display:none; flex-direction:column; align-items:center; justify-content:center; gap:14px; z-index:20; text-align:center; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div>
+      <div class="title">КОЛОКОЛА // PHONE TEST</div>
+      <div class="sub">Drag to look · Slap buttons to move</div>
+    </div>
+    <div class="stats">
+      <div>RELICS <span id="relics">0/6</span></div>
+      <div>BELLS <span id="bells">SILENT</span></div>
+      <div>DIST <span id="dist">26.6m</span></div>
+    </div>
+    <button id="resetBtn">RESET</button>
+  </div>
+  <button id="lSlap" class="slap">L-ARM<br>SLAP</button>
+  <button id="rSlap" class="slap">R-ARM<br>SLAP</button>
+  <div id="err"></div>
+  <div id="deathScreen">
+    <div style="font-size:28px;font-weight:800;letter-spacing:2px;">«Они ждут»</div>
+    <div style="font-size:12px;opacity:.75;">You were caught</div>
+    <button id="retryBtn">TRY AGAIN</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://esm.sh/three@0.169.0";
+
+    const errBox = document.getElementById("err");
+    const showErr = (e) => { errBox.style.display = "block"; errBox.textContent = String(e?.message || e); };
+    window.addEventListener("error", (ev) => showErr(ev.error || ev.message));
+
+    const CHASE_RANGE = 24;
+    const chaseAudio = new Audio("./chase.mp3");
+    chaseAudio.loop = true;
+    chaseAudio.preload = "auto";
+    chaseAudio.volume = 0;
+
+    let unlocked = false;
+    let isDead = false;
+    let relicsCollected = 0;
+
+    function unlockAudio() {
+      if (unlocked) return;
+      unlocked = true;
+      chaseAudio.play().then(() => { chaseAudio.pause(); chaseAudio.currentTime = 0; }).catch(() => {});
+    }
+
+    function syncChaseAudio(isChasing, dist) {
+      if (!unlocked || !isChasing || isDead) {
+        if (!chaseAudio.paused) chaseAudio.pause();
+        chaseAudio.volume = 0;
+        return;
+      }
+      const proximity = Math.max(0.15, Math.min(1, 1 - dist / CHASE_RANGE));
+      chaseAudio.volume = proximity * 0.9;
+      if (chaseAudio.paused) chaseAudio.play().catch(() => {});
+    }
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x14181f);
+    scene.fog = new THREE.FogExp2(0x14181f, 0.025);
+
+    const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 140);
+    camera.position.set(0, 1.7, 12);
+    scene.add(camera);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setClearColor(0x14181f, 1);
+    document.body.prepend(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0x9fb3c8, 0x2b2420, 1.5));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.6);
+    dir.position.set(16, 28, 12);
+    scene.add(dir);
+
+    const lantern = new THREE.PointLight(0xffb870, 2.5, 22, 1.4);
+    camera.add(lantern);
+
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#2b3038"; ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "#545d6b"; ctx.lineWidth = 4; ctx.strokeRect(2, 2, 252, 252);
+    const gridTex = new THREE.CanvasTexture(c);
+    gridTex.wrapS = gridTex.wrapT = THREE.RepeatWrapping;
+    gridTex.repeat.set(16, 16);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(70, 70),
+      new THREE.MeshStandardMaterial({ map: gridTex, roughness: 0.9 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x4b4540, roughness: 0.9 });
+    const addWall = (x, y, z, w, h, d) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+      m.position.set(x, y, z);
+      scene.add(m);
+    };
+    addWall(0, 3.5, -30, 62, 7, 1.5);
+    addWall(0, 3.5,  30, 62, 7, 1.5);
+    addWall(-30, 3.5, 0, 1.5, 7, 62);
+    addWall( 30, 3.5, 0, 1.5, 7, 62);
+    for (const [x, z] of [[-10,-10],[10,-10],[-10,10],[10,10],[0,0]]) addWall(x, 2, z, 3, 4, 3);
+
+    const stalker = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.55, 1.6, 4, 8),
+      new THREE.MeshStandardMaterial({ color: 0x8b1e1e, emissive: 0x330505 })
+    );
+    stalker.position.set(0, 1.35, -14.6);
+    scene.add(stalker);
+
+    const relicSpots = [[-20,-20],[20,-20],[-20,20],[20,20],[0,-22],[0,22]];
+    const relicMat = new THREE.MeshStandardMaterial({ color: 0xff4444, emissive: 0xaa1111 });
+    const relics = relicSpots.map(([x, z]) => {
+      const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), relicMat);
+      m.position.set(x, 1.4, z);
+      scene.add(m);
+      return m;
+    });
+
+    let yaw = 0, pitch = 0, dragging = false, lastX = 0, lastY = 0;
+    const vel = new THREE.Vector3();
+
+    renderer.domElement.addEventListener("pointerdown", (e) => {
+      unlockAudio();
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      yaw -= (e.clientX - lastX) * 0.006;
+      pitch = Math.max(-1.2, Math.min(1.2, pitch - (e.clientY - lastY) * 0.006));
+      lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+
+    function slap(side) {
+      unlockAudio();
+      if (isDead) return;
+      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      vel.addScaledVector(forward, 4.5);
+      vel.addScaledVector(right, side === "L" ? 1.8 : -1.8);
+    }
+    document.getElementById("lSlap").addEventListener("pointerdown", () => slap("L"));
+    document.getElementById("rSlap").addEventListener("pointerdown", () => slap("R"));
+
+    const deathScreen = document.getElementById("deathScreen");
+    const distEl = document.getElementById("dist");
+    const bellsEl = document.getElementById("bells");
+    const relicsEl = document.getElementById("relics");
+
+    function triggerCatch(dist = 0) {
+      if (isDead) return;
+      isDead = true;
+      bellsEl.textContent = "CAUGHT";
+      syncChaseAudio(false, dist);
+      deathScreen.style.display = "flex";
+    }
+
+    function resetRun() {
+      isDead = false;
+      relicsCollected = 0;
+      camera.position.set(0, 1.7, 12);
+      stalker.position.set(0, 1.35, -14.6);
+      vel.set(0, 0, 0);
+      relics.forEach((r) => (r.visible = true));
+      relicsEl.textContent = "0/6";
+      bellsEl.textContent = "SILENT";
+      deathScreen.style.display = "none";
+      syncChaseAudio(false, 999);
+    }
+
+    document.getElementById("resetBtn").addEventListener("click", resetRun);
+    document.getElementById("retryBtn").addEventListener("click", resetRun);
+
+    const clock = new THREE.Clock();
+
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      camera.rotation.order = "YXZ";
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+
+      if (!isDead) {
+        camera.position.addScaledVector(vel, dt);
+        vel.multiplyScalar(Math.pow(0.08, dt));
+        camera.position.x = Math.max(-28, Math.min(28, camera.position.x));
+        camera.position.z = Math.max(-28, Math.min(28, camera.position.z));
+
+        const toP = new THREE.Vector3().subVectors(camera.position, stalker.position);
+        toP.y = 0;
+        const dist = toP.length();
+        if (dist > 0.001) stalker.position.addScaledVector(toP.normalize(), 3.1 * dt);
+
+        relics.forEach((r) => {
+          r.rotation.y += dt * 1.8;
+          if (r.visible && r.position.distanceTo(camera.position) < 2.2) {
+            r.visible = false;
+            relicsCollected++;
+            relicsEl.textContent = `${relicsCollected}/6`;
+          }
+        });
+
+        distEl.textContent = `${dist.toFixed(1)}m`;
+        const chasing = dist < CHASE_RANGE;
+        bellsEl.textContent = chasing ? "CHASING" : "SILENT";
+        syncChaseAudio(chasing, dist);
+
+        if (dist < 1.35) triggerCatch(dist);
+      }
+
+      renderer.render(scene, camera);
+    });
+
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+  </script>
+</body>
+</html>
