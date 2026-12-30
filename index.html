@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>КОЛОКОЛА // PS1 VHS</title>
+  <style>
+    :root { --bg:#050606; --panel:rgba(9,9,10,0.82); --red:#ff3b3b; }
+    * { box-sizing:border-box; user-select:none; -webkit-user-select:none; }
+    html,body { margin:0; width:100%; height:100%; overflow:hidden; background:var(--bg); font-family:ui-monospace,Menlo,monospace; color:#f3e6e6; }
+    canvas {
+      display:block; width:100%; height:100%;
+      image-rendering:pixelated; image-rendering:crisp-edges;
+      filter:contrast(1.18) saturate(0.82);
+    }
+    .vhs {
+      position:fixed; inset:0; pointer-events:none; z-index:4;
+      background:
+        repeating-linear-gradient(0deg, rgba(0,0,0,0.28) 0 1px, transparent 1px 3px),
+        radial-gradient(circle at center, transparent 42%, rgba(0,0,0,0.82) 100%);
+      mix-blend-mode:multiply;
+    }
+    .vhs-bar {
+      position:fixed; left:0; right:0; height:28px; pointer-events:none; z-index:5;
+      background:linear-gradient(to bottom, transparent, rgba(255,255,255,0.06), rgba(255,59,59,0.05), transparent);
+      animation:vhsRoll 5.5s linear infinite;
+    }
+    .vhs-chroma {
+      position:fixed; inset:0; pointer-events:none; z-index:4;
+      box-shadow:inset 3px 0 0 rgba(255,0,60,0.14), inset -3px 0 0 rgba(0,220,255,0.12);
+    }
+    @keyframes vhsRoll {
+      0% { top:-12%; }
+      100% { top:112%; }
+    }
+    .hud { position:fixed; top:10px; left:10px; right:10px; background:var(--panel); border:1px solid rgba(255,59,59,.42); padding:8px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; z-index:7; }
+    .title { font-weight:800; font-size:12px; color:#ff6b6b; letter-spacing:1px; }
+    .sub { font-size:10px; opacity:.75; }
+    .stats { display:flex; gap:10px; font-size:11px; flex-wrap:wrap; }
+    .stats span { color:var(--red); font-weight:700; }
+    button { background:#1c0707; color:#fca5a5; border:1px solid rgba(255,59,59,.55); padding:7px 10px; font:inherit; font-size:11px; border-radius:2px; }
+    .slap { position:fixed; bottom:22px; width:92px; height:92px; border-radius:50%; background:rgba(120,12,12,.35); border:2px solid rgba(255,59,59,.75); color:#ffd2d2; font:inherit; font-size:10px; z-index:7; }
+    #lSlap { left:18px; }
+    #rSlap { right:18px; }
+    #err { position:fixed; left:10px; bottom:126px; max-width:92vw; background:rgba(40,0,0,.92); color:#ffb4b4; border:1px solid #f44; padding:6px 8px; font-size:11px; display:none; z-index:15; white-space:pre-wrap; }
+    #deathScreen { position:fixed; inset:0; background:#000; color:#ff4d4d; display:none; flex-direction:column; align-items:center; justify-content:center; gap:14px; z-index:30; text-align:center; }
+    .rec { position:fixed; top:68px; right:14px; font-size:11px; color:#ff5252; letter-spacing:2px; z-index:6; pointer-events:none; text-shadow:0 0 6px #f00; }
+  </style>
+</head>
+<body>
+  <div class="vhs"></div>
+  <div class="vhs-chroma"></div>
+  <div class="vhs-bar"></div>
+  <div class="rec">● REC [SP]</div>
+
+  <div class="hud">
+    <div>
+      <div class="title">КОЛОКОЛА // PS1-VHS</div>
+      <div class="sub">Drag to look · Slap buttons to move</div>
+    </div>
+    <div class="stats">
+      <div>RELICS <span id="relics">0/6</span></div>
+      <div>BELLS <span id="bells">SILENT</span></div>
+      <div>DIST <span id="dist">42.0m</span></div>
+    </div>
+    <button id="resetBtn">RESET</button>
+  </div>
+  <button id="lSlap" class="slap">L-ARM<br>SLAP</button>
+  <button id="rSlap" class="slap">R-ARM<br>SLAP</button>
+  <div id="err"></div>
+  <div id="deathScreen">
+    <div style="font-size:30px;font-weight:900;letter-spacing:3px;">«Они ждут»</div>
+    <div style="font-size:12px;opacity:.75;">The bells stopped</div>
+    <button id="retryBtn">TRY AGAIN</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://esm.sh/three@0.169.0";
+
+    const errBox = document.getElementById("err");
+    const showErr = (e) => { errBox.style.display = "block"; errBox.textContent = String(e?.message || e); };
+    window.addEventListener("error", (ev) => showErr(ev.error || ev.message));
+    let l1Prev = false, r1Prev = false, optsPrev = false, crossPrev = false;
+    let slapCooldown = 0;
+
+    function pollGamepad(dt) {
+      slapCooldown = Math.max(0, slapCooldown - dt);
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads[0] || pads[1] || pads[2] || pads[3];
+      if (!pad) return;
+
+      const anyInput =
+        pad.buttons.some((b) => b?.pressed) ||
+        pad.axes.some((a) => Math.abs(a) > 0.25);
+      if (anyInput) unlockAudio();
+
+      // Right thumbstick look (DualSense: axes[2] = X, axes[3] = Y)
+      const deadzone = 0.16;
+      let rx = pad.axes[2] ?? 0;
+      let ry = pad.axes[3] ?? 0;
+      if (Math.abs(rx) < deadzone) rx = 0;
+      if (Math.abs(ry) < deadzone) ry = 0;
+      if (rx !== 0 || ry !== 0) {
+        const turnSpeed = 2.4;
+        yaw -= rx * turnSpeed * dt;
+        pitch = Math.max(-1.2, Math.min(1.2, pitch - ry * turnSpeed * 0.85 * dt));
+      }
+
+      const l1 = Boolean(pad.buttons[4]?.pressed);
+      const r1 = Boolean(pad.buttons[5]?.pressed);
+      const cross = Boolean(pad.buttons[0]?.pressed);
+      const options = Boolean(pad.buttons[9]?.pressed);
+
+      if (l1 && !l1Prev && slapCooldown <= 0) {
+        slap("L");
+        slapCooldown = 0.22;
+      }
+      if (r1 && !r1Prev && slapCooldown <= 0) {
+        slap("R");
+        slapCooldown = 0.22;
+      }
+      if (options && !optsPrev) resetRun();
+      if (isDead && cross && !crossPrev) resetRun();
+
+      l1Prev = l1;
+      r1Prev = r1;
+      optsPrev = options;
+      crossPrev = cross;
+    }
+    const CHASE_RANGE = 24;
+    const chaseAudio = new Audio("./chase.mp3");
+    chaseAudio.loop = true;
+    chaseAudio.preload = "auto";
+    chaseAudio.volume = 0;
+
+    let unlocked = false;
+    let isDead = false;
+    let relicsCollected = 0;
+
+    function unlockAudio() {
+      if (unlocked) return;
+      unlocked = true;
+      chaseAudio.play().then(() => { chaseAudio.pause(); chaseAudio.currentTime = 0; }).catch(() => {});
+    }
+
+    function syncChaseAudio(isChasing, dist) {
+      if (!unlocked || !isChasing || isDead) {
+        if (!chaseAudio.paused) chaseAudio.pause();
+        chaseAudio.volume = 0;
+        return;
+      }
+      const proximity = Math.max(0.15, Math.min(1, 1 - dist / CHASE_RANGE));
+      chaseAudio.volume = proximity * 0.92;
+      if (chaseAudio.paused) chaseAudio.play().catch(() => {});
+    }
+
+    // PS1 low-res internal render target
+    const PS1_W = 360;
+    const PS1_H = 202;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0f10);
+    scene.fog = new THREE.FogExp2(0x0b0f10, 0.023);
+
+    const camera = new THREE.PerspectiveCamera(76, PS1_W / PS1_H, 0.1, 180);
+    camera.position.set(0, 1.7, 22);
+    scene.add(camera);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "low-power" });
+    renderer.setPixelRatio(1);
+    renderer.setSize(PS1_W, PS1_H, false);
+    renderer.setClearColor(0x0b0f10, 1);
+    document.body.prepend(renderer.domElement);
+
+    // PS1 vertex-snap + affine-ish look patch on MeshStandardMaterial
+    function ps1ify(mat, snapRes = 78) {
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uSnap = { value: snapRes };
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            "#include <common>\nuniform float uSnap;"
+          )
+          .replace(
+            "#include <project_vertex>",
+            `
+            #include <project_vertex>
+            vec4 snapped = gl_Position;
+            snapped.xyz = snapped.xyz / max(snapped.w, 0.0001);
+            snapped.xy = floor(snapped.xy * uSnap + 0.5) / uSnap;
+            snapped.xyz *= snapped.w;
+            gl_Position = snapped;
+            `
+          );
+      };
+      return mat;
+    }
+
+    scene.add(new THREE.HemisphereLight(0x7c8e96, 0x1a1d14, 1.3));
+    const moon = new THREE.DirectionalLight(0x9fb4be, 1.15);
+    moon.position.set(35, 50, -25);
+    scene.add(moon);
+
+    const flashlight = new THREE.SpotLight(0xffcf87, 5.8, 48, 0.58, 0.65, 1.4);
+    flashlight.position.set(0, -0.05, 0);
+    const flashTarget = new THREE.Object3D();
+    flashTarget.position.set(0, -0.15, -12);
+    camera.add(flashlight, flashTarget);
+    flashlight.target = flashTarget;
+
+    // Crunchy dead-grass & dirt texture
+    const gc = document.createElement("canvas");
+    gc.width = gc.height = 128;
+    const gctx = gc.getContext("2d");
+    gctx.fillStyle = "#22291c";
+    gctx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 1400; i++) {
+      const x = (i * 41) % 128;
+      const y = (i * 73) % 128;
+      gctx.fillStyle = i % 3 === 0 ? "#384029" : i % 3 === 1 ? "#161b12" : "#49452d";
+      gctx.fillRect(x, y, 2, 4);
+    }
+    gctx.fillStyle = "rgba(56, 46, 36, 0.4)";
+    gctx.fillRect(56, 0, 16, 128);
+    gctx.fillRect(0, 56, 128, 16);
+
+    const grassTex = new THREE.CanvasTexture(gc);
+    grassTex.magFilter = THREE.NearestFilter;
+    grassTex.minFilter = THREE.NearestFilter;
+    grassTex.wrapS = grassTex.wrapT = THREE.RepeatWrapping;
+    grassTex.repeat.set(22, 22);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(140, 140, 24, 24),
+      ps1ify(new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.96, flatShading: true }), 64)
+    );
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    // Grass tufts
+    const bladeGeo = new THREE.ConeGeometry(0.16, 0.95, 3);
+    bladeGeo.translate(0, 0.47, 0);
+    const bladeMat = ps1ify(new THREE.MeshStandardMaterial({ color: 0x3b442b, roughness: 0.9, flatShading: true }), 72);
+    const tuftCount = 1200;
+    const tufts = new THREE.InstancedMesh(bladeGeo, bladeMat, tuftCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < tuftCount; i++) {
+      const rx = ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1;
+      const rz = ((Math.sin(i * 78.233) * 29412.123) % 1 + 1) % 1;
+      dummy.position.set((rx - 0.5) * 108, 0, (rz - 0.5) * 108);
+      dummy.rotation.y = i * 1.7;
+      dummy.scale.set(0.8 + (i % 4) * 0.25, 0.6 + (i % 5) * 0.22, 0.8 + (i % 4) * 0.25);
+      dummy.updateMatrix();
+      tufts.setMatrixAt(i, dummy.matrix);
+    }
+    scene.add(tufts);
+
+    // 110x110 yard walls + ruins + bell tower
+    const wallMat = ps1ify(new THREE.MeshStandardMaterial({ color: 0x3b3835, roughness: 0.95, flatShading: true }), 70);
+    const ruinMat = ps1ify(new THREE.MeshStandardMaterial({ color: 0x2c2a28, roughness: 0.95, flatShading: true }), 70);
+    const addBox = (x, y, z, w, h, d, mat = wallMat) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      scene.add(m);
+      return m;
+    };
+    const S = 55, H = 9;
+    addBox(0, H / 2, -S, S * 2 + 2, H, 2);
+    addBox(0, H / 2,  S, S * 2 + 2, H, 2);
+    addBox(-S, H / 2, 0, 2, H, S * 2);
+    addBox( S, H / 2, 0, 2, H, S * 2);
+
+    const coverCoords = [
+      [-18,-18,5,6,5],[18,-18,5,6,5],[-18,18,5,6,5],[18,18,5,6,5],
+      [-34,-12,4,7,8],[34,12,4,7,8],[-12,34,9,4,4],[12,-34,9,4,4],
+      [-38,-38,7,5,7],[38,-38,7,5,7],[-38,38,7,5,7],[38,38,7,5,7],
+    ];
+    for (const [x, z, w, h, d] of coverCoords) addBox(x, h / 2, z, w, h, d, ruinMat);
+
+    const tower = new THREE.Group();
+    for (const [px, pz] of [[-4.5,-4.5],[4.5,-4.5],[-4.5,4.5],[4.5,4.5]]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(1.1, 12, 1.1), ruinMat);
+      leg.position.set(px, 6, pz);
+      tower.add(leg);
+    }
+    const crown = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.4, 10.6), ruinMat);
+    crown.position.set(0, 12.4, 0);
+    tower.add(crown);
+    const bell = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.1, 2.2, 3.0, 8, 1, true),
+      ps1ify(new THREE.MeshStandardMaterial({ color: 0x3b2c22, metalness: 0.55, roughness: 0.65, side: THREE.DoubleSide, flatShading: true }), 75)
+    );
+    bell.position.set(0, 9.6, 0);
+    tower.add(bell);
+    scene.add(tower);
+
+    // Stalker monster
+    const stalker = new THREE.Group();
+    stalker.position.set(0, 0, -20);
+
+    const fleshMat = ps1ify(new THREE.MeshStandardMaterial({ color: 0x1c1515, roughness: 0.88, flatShading: true }), 82);
+    const boneMat  = ps1ify(new THREE.MeshStandardMaterial({ color: 0x7d7167, roughness: 0.75, flatShading: true }), 82);
+    const eyeMat   = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.22, 2.3, 6), fleshMat);
+    torso.position.set(0, 2.1, 0);
+    torso.rotation.x = 0.25;
+    stalker.add(torso);
+
+    for (let i = 0; i < 6; i++) {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(0.46 - i * 0.03, 0.045, 4, 7, Math.PI * 1.35), boneMat);
+      rib.position.set(0, 2.75 - i * 0.2, 0.16);
+      rib.rotation.set(0.25, -Math.PI * 0.18, Math.PI);
+      stalker.add(rib);
+    }
+
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 3.35, 0.32);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.44, 6, 6), fleshMat);
+    skull.scale.set(0.82, 1.38, 1.15);
+    headGroup.add(skull);
+
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.62, 0.42), boneMat);
+    jaw.position.set(0, -0.58, 0.08);
+    jaw.rotation.x = 0.22;
+    headGroup.add(jaw);
+
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.14), eyeMat);
+    const eyeR = eyeL.clone();
+    eyeL.position.set(-0.15, 0.06, 0.44);
+    eyeR.position.set( 0.15, 0.06, 0.44);
+    headGroup.add(eyeL, eyeR);
+    stalker.add(headGroup);
+
+    const armL = new THREE.Group();
+    armL.position.set(-0.62, 2.95, 0.1);
+    const armR = armL.clone();
+    armR.position.x = 0.62;
+    for (const arm of [armL, armR]) {
+      const limb = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.05, 2.8, 4), fleshMat);
+      limb.position.set(0, -1.35, 0.25);
+      limb.rotation.x = 0.18;
+      arm.add(limb);
+      for (let f = -1; f <= 1; f++) {
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.55, 3), boneMat);
+        claw.position.set(f * 0.09, -2.88, 0.55);
+        claw.rotation.x = Math.PI * 0.85;
+        arm.add(claw);
+      }
+      stalker.add(arm);
+    }
+
+    const monsterGlow = new THREE.PointLight(0xff1a1a, 3.2, 12, 1.8);
+    monsterGlow.position.set(0, 3.1, 0.9);
+    stalker.add(monsterGlow);
+    scene.add(stalker);
+
+    // 6 Relics
+    const relicSpots = [[-44,-44],[44,-44],[-44,44],[44,44],[0,-46],[0,46]];
+    const relicMat = ps1ify(new THREE.MeshStandardMaterial({ color: 0xff3b3b, emissive: 0xb01010, emissiveIntensity: 1.6, flatShading: true }), 80);
+    const relics = relicSpots.map(([x, z]) => {
+      const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.85, 0), relicMat);
+      m.position.set(x, 1.6, z);
+      scene.add(m);
+      return m;
+    });
+
+    // Controls
+    let yaw = 0, pitch = 0, dragging = false, lastX = 0, lastY = 0;
+    const vel = new THREE.Vector3();
+
+    renderer.domElement.addEventListener("pointerdown", (e) => {
+      unlockAudio();
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      yaw -= (e.clientX - lastX) * 0.006;
+      pitch = Math.max(-1.2, Math.min(1.2, pitch - (e.clientY - lastY) * 0.006));
+      lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+
+    function slap(side) {
+      unlockAudio();
+      if (isDead) return;
+      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      vel.addScaledVector(forward, 5.2);
+      vel.addScaledVector(right, side === "L" ? 2.1 : -2.1);
+    }
+    document.getElementById("lSlap").addEventListener("pointerdown", () => slap("L"));
+    document.getElementById("rSlap").addEventListener("pointerdown", () => slap("R"));
+
+    const deathScreen = document.getElementById("deathScreen");
+    const distEl = document.getElementById("dist");
+    const bellsEl = document.getElementById("bells");
+    const relicsEl = document.getElementById("relics");
+    const recEl = document.querySelector(".rec");
+
+    function triggerCatch(dist = 0) {
+      if (isDead) return;
+      isDead = true;
+      bellsEl.textContent = "CAUGHT";
+      syncChaseAudio(false, dist);
+      deathScreen.style.display = "flex";
+    }
+
+    function resetRun() {
+      isDead = false;
+      relicsCollected = 0;
+      camera.position.set(0, 1.7, 22);
+      stalker.position.set(0, 0, -20);
+      vel.set(0, 0, 0);
+      relics.forEach((r) => (r.visible = true));
+      relicsEl.textContent = "0/6";
+      bellsEl.textContent = "SILENT";
+      deathScreen.style.display = "none";
+      syncChaseAudio(false, 999);
+    }
+
+    document.getElementById("resetBtn").addEventListener("click", resetRun);
+    document.getElementById("retryBtn").addEventListener("click", resetRun);
+
+    const clock = new THREE.Clock();
+
+    renderer.setAnimationLoop(() => { pollGamepad(dt);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+
+      camera.rotation.order = "YXZ";
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+
+      bell.rotation.z = Math.sin(t * 1.4) * 0.14;
+      recEl.style.opacity = Math.sin(t * 5) > 0 ? "1" : "0.2";
+
+      if (!isDead) {
+        camera.position.addScaledVector(vel, dt);
+        vel.multiplyScalar(Math.pow(0.08, dt));
+        camera.position.x = Math.max(-52, Math.min(52, camera.position.x));
+        camera.position.z = Math.max(-52, Math.min(52, camera.position.z));
+
+        const toP = new THREE.Vector3().subVectors(camera.position, stalker.position);
+        toP.y = 0;
+        const dist = toP.length();
+        const chasing = dist < CHASE_RANGE;
+
+        if (dist > 0.001) {
+          const speed = chasing ? 4.35 : 2.75;
+          stalker.position.addScaledVector(toP.normalize(), speed * dt);
+          stalker.lookAt(camera.position.x, 0, camera.position.z);
+        }
+
+        stalker.position.y = Math.abs(Math.sin(t * (chasing ? 11 : 5))) * 0.22;
+        jaw.rotation.x = 0.2 + Math.abs(Math.sin(t * (chasing ? 18 : 4))) * 0.45;
+        armL.rotation.x = Math.sin(t * 7) * 0.35;
+        armR.rotation.x = -Math.sin(t * 7) * 0.35;
+
+        flashlight.intensity = chasing ? 3.5 + Math.sin(t * 37) * 2.2 : 5.8;
+
+        relics.forEach((r) => {
+          r.rotation.y += dt * 1.8;
+          if (r.visible && r.position.distanceTo(camera.position) < 2.6) {
+            r.visible = false;
+            relicsCollected++;
+            relicsEl.textContent = `${relicsCollected}/6`;
+          }
+        });
+
+        distEl.textContent = `${dist.toFixed(1)}m`;
+        bellsEl.textContent = chasing ? "CHASING" : "SILENT";
+        syncChaseAudio(chasing, dist);
+
+        if (dist < 1.65) triggerCatch(dist);
+      }
+
+      renderer.render(scene, camera);
+    });
+  </script>
+</body>
+</html>
